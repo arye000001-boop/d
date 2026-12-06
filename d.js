@@ -1,0 +1,132 @@
+(function(){
+  if (window.__khDiag) return; window.__khDiag = 1;
+  var T0 = performance.now(), LOG = [], MAX = 600, prev = '';
+  try { prev = localStorage.getItem('khDiagLog') || '' } catch (e) {}
+  var C = { add: 0, del: 0, clearCalls: 0, missing: 0, loadErr: 0, ctxLost: 0, rendered: 0 };
+  var live = new Set(), faces = new Map(), removedEver = new Set();
+  function t() { return ((performance.now() - T0) / 1000).toFixed(2) }
+  function stack() {
+    try {
+      return new Error().stack.split('\n').slice(3, 11).map(function (x) {
+        return x.trim().replace(/^at /, '').replace(/https?:\/\/[^\/]+\//g, '')
+      }).join(' <- ')
+    } catch (e) { return '' }
+  }
+  function log(kind, msg, st) {
+    LOG.push('[' + t() + 's] ' + kind + ' ' + msg + (st ? '\n      ' + st : ''));
+    if (LOG.length > MAX) LOG.shift();
+    paint();
+  }
+  function fam(f) { return String(f && f.family || '').replace(/["']/g, '') }
+  var isG = function (n) { return /^g_/.test(n) };
+
+  // fonts that already exist when this runs late (pasted in the console): treat them as live
+  try { document.fonts.forEach(function (f) { var n = fam(f); if (isG(n)) { live.add(n); faces.set(n, f) } }) } catch (e) {}
+  // ---- FontFaceSet: add / delete / clear
+  var FS = window.FontFaceSet && FontFaceSet.prototype;
+  if (FS) {
+    var oAdd = FS.add, oDel = FS.delete, oClear = FS.clear;
+    FS.add = function (f) {
+      var n = fam(f);
+      if (isG(n)) { live.add(n); faces.set(n, f); C.add++; if (live.size === 1 || C.add % 25 === 1) log('FONT-ADD', n + ' (live now ' + live.size + ')') }
+      return oAdd.call(this, f);
+    };
+    var burst = null;
+    FS.delete = function (f) {
+      var r = oDel.call(this, f), n = fam(f);
+      if (isG(n)) {
+        live.delete(n); removedEver.add(n); C.del++;
+        if (!burst) { burst = { n: 0, first: n, st: stack() }; setTimeout(function () { log('FONT-DELETE', 'x' + burst.n + ' (first ' + burst.first + '), live now ' + live.size, burst.st); burst = null }, 80) }
+        burst.n++;
+      }
+      return r;
+    };
+    FS.clear = function () { C.clearCalls++; log('FONT-CLEAR', 'document.fonts.clear() called, live was ' + live.size, stack()); live.clear(); return oClear.call(this) };
+  }
+  // ---- font load failures
+  try {
+    var oLoad = FontFace.prototype.load;
+    FontFace.prototype.load = function () {
+      var n = fam(this), p = oLoad.call(this);
+      if (isG(n)) p.catch(function (e) { C.loadErr++; log('FONT-LOAD-FAILED', n + ' ' + (e && e.message || e)) });
+      return p;
+    };
+    if (document.fonts && document.fonts.addEventListener) document.fonts.addEventListener('loadingerror', function (e) { C.loadErr++; log('FONTS-loadingerror', (e.fontfaces || []).map(fam).join(',')) });
+  } catch (e) {}
+  // ---- canvas text drawn with a font that is not in document.fonts (the squares)
+  var warned = {};
+  try {
+    var d = Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype, 'font');
+    Object.defineProperty(CanvasRenderingContext2D.prototype, 'font', {
+      configurable: true, enumerable: d.enumerable, get: d.get,
+      set: function (v) {
+        if (typeof v === 'string' && v.indexOf('g_') >= 0) {
+          var m = /g_[A-Za-z0-9_]+/.exec(v);
+          if (m) {
+            var n = m[0], ff = faces.get(n);
+            var bad = !live.has(n) ? (removedEver.has(n) ? 'REMOVED-from-document.fonts' : 'NEVER-ADDED') : (ff && ff.status === 'error' ? 'FACE-STATUS-ERROR' : (ff && ff.status !== 'loaded' ? 'NOT-LOADED(' + ff.status + ')' : ''));
+            if (bad) {
+              C.missing++;
+              var k = n + bad;
+              if (!warned[k] || Date.now() - warned[k] > 15000) { warned[k] = Date.now(); log('SQUARES-LIKELY', 'text drawn with ' + n + ': ' + bad, stack()) }
+            }
+          }
+        }
+        return d.set.call(this, v);
+      }
+    });
+  } catch (e) {}
+  try {
+    var gc = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function () {
+      var c = gc.apply(this, arguments);
+      if (arguments[0] === '2d' && !this.__d) { this.__d = 1; this.addEventListener('contextlost', function () { C.ctxLost++; log('CANVAS-CONTEXT-LOST', '') }); this.addEventListener('contextrestored', function () { log('CANVAS-CONTEXT-RESTORED', '') }) }
+      return c;
+    };
+  } catch (e) {}
+  // ---- context: what the user did / what changed
+  var lastScroll = 0;
+  addEventListener('wheel', function (e) { if (e.ctrlKey) log('USER', 'ctrl+wheel zoom ' + (e.deltaY > 0 ? 'out' : 'in')) }, { passive: true, capture: true });
+  addEventListener('scroll', function (e) { var n = Date.now(); if (n - lastScroll > 1500) { lastScroll = n; log('USER', 'scroll') } }, { passive: true, capture: true });
+  addEventListener('keydown', function (e) { if (e.ctrlKey || e.altKey || /^(F\d+|PageUp|PageDown|Home|End)$/.test(e.key)) log('KEY', (e.ctrlKey ? 'ctrl+' : '') + (e.altKey ? 'alt+' : '') + e.key) }, true);
+  addEventListener('pointerdown', function (e) { var el = e.target && e.target.closest && e.target.closest('button,[role=button],[title],[aria-label]'); if (el) log('CLICK', (el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent || el.tagName).trim().slice(0, 40)) }, true);
+  addEventListener('resize', function () { log('RESIZE', innerWidth + 'x' + innerHeight + ' dpr ' + devicePixelRatio) });
+  document.addEventListener('visibilitychange', function () { log('VISIBILITY', document.visibilityState) });
+  function observeRoot() {
+    try {
+      new MutationObserver(function (ms) { ms.forEach(function (m) { log('HTML-ATTR', m.attributeName + '=' + String(document.documentElement.getAttribute(m.attributeName)).slice(0, 70)) }) }).observe(document.documentElement, { attributes: true });
+      new MutationObserver(function (ms) { ms.forEach(function (m) { if (m.attributeName === 'data-loaded' && m.target.getAttribute('data-loaded') === 'true') C.rendered++ }) }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-loaded'], subtree: true });
+    } catch (e) {}
+  }
+  observeRoot();
+  // ---- on-screen badge
+  var badge, panel, ta;
+  function paint() {
+    if (!badge) return;
+    var bad = C.missing > 0 || C.loadErr > 0 || C.ctxLost > 0;
+    badge.style.background = bad ? '#b00020' : 'rgba(20,40,70,.88)';
+    badge.textContent = 'DIAG  fonts live ' + live.size + ' | removed ' + C.del + ' | pages ' + C.rendered + (C.missing ? ' | SQUARES-LIKELY x' + C.missing : '') + (C.loadErr ? ' | load errors ' + C.loadErr : '') + (C.ctxLost ? ' | ctx lost ' + C.ctxLost : '') + '   [click = log]';
+    try { if (ta && panel.style.display === 'block') { ta.value = text(); } } catch (e) {}
+  }
+  function text() { return 'KH-DIAG ' + new Date().toISOString() + ' ua ' + navigator.userAgent.replace(/Mozilla\/5.0 /, '') + '\ncounters ' + JSON.stringify(C) + ' live ' + live.size + ' dpr ' + devicePixelRatio + '\n' + LOG.slice(-250).join('\n') + (prev ? '\n---- previous session (saved) ----\n' + prev.slice(-6000) : '') }
+  function copy() { var s = text(); try { navigator.clipboard.writeText(s).catch(function () { fallback(s) }) } catch (e) { fallback(s) } }
+  function fallback(s) { try { ta.value = s; ta.select(); document.execCommand('copy') } catch (e) {} }
+  function ui() {
+    if (!document.body) return setTimeout(ui, 200);
+    badge = document.createElement('div');
+    badge.style.cssText = 'position:fixed;left:6px;bottom:6px;z-index:2147483647;color:#fff;font:12px Consolas,monospace;padding:4px 8px;border-radius:6px;cursor:pointer;direction:ltr;max-width:90vw;white-space:nowrap;overflow:hidden;opacity:.92';
+    panel = document.createElement('div');
+    panel.style.cssText = 'display:none;position:fixed;left:6px;bottom:34px;z-index:2147483647;width:min(900px,92vw);background:#fff;color:#000;border:2px solid #1e3a5f;border-radius:8px;padding:8px;direction:ltr';
+    ta = document.createElement('textarea'); ta.readOnly = true; ta.style.cssText = 'width:100%;height:300px;font:11px Consolas,monospace';
+    var b = document.createElement('button'); b.textContent = 'Copy log'; b.style.cssText = 'font-size:15px;padding:4px 14px;margin-top:6px'; b.onclick = copy;
+    var x = document.createElement('button'); x.textContent = 'Close'; x.style.cssText = 'font-size:15px;padding:4px 14px;margin:6px 0 0 8px'; x.onclick = function () { panel.style.display = 'none' };
+    panel.appendChild(ta); panel.appendChild(b); panel.appendChild(x);
+    badge.onclick = function () { panel.style.display = panel.style.display === 'block' ? 'none' : 'block'; ta.value = text() };
+    document.body.appendChild(badge); document.body.appendChild(panel); paint();
+  }
+  ui();
+  addEventListener('keydown', function (e) { if (e.ctrlKey && e.shiftKey && (e.key === 'L' || e.key === 'l')) { copy(); log('INFO', 'log copied (Ctrl+Shift+L)') } }, true);
+  setInterval(function () { try { localStorage.setItem('khDiagLog', LOG.slice(-120).join('\n')) } catch (e) {} }, 3000);
+  setInterval(function () { var m = performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) + 'MB heap' : ''; log('TICK', 'live ' + live.size + ' removed ' + C.del + ' missing ' + C.missing + ' ' + m) }, 20000);
+  log('INFO', 'diagnostics started');
+})();
