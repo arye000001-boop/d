@@ -22,6 +22,40 @@
 
   // fonts that already exist when this runs late (pasted in the console): treat them as live
   try { document.fonts.forEach(function (f) { var n = fam(f); if (isG(n)) { live.add(n); faces.set(n, f) } }) } catch (e) {}
+
+  // ---- find PDF.js's table of font objects (a Map keyed g_dN_fM) so we can read each font's real state
+  var fontMaps = [];
+  function noteMap(m, k) {
+    if (typeof k === 'string' && k.charCodeAt(0) === 103 && k.charCodeAt(1) === 95 && /^g_d\d+_f\d+$/.test(k) && fontMaps.indexOf(m) < 0) fontMaps.push(m);
+  }
+  try {
+    var oMSet = Map.prototype.set;
+    Map.prototype.set = function (k, v) { noteMap(this, k); return oMSet.call(this, k, v) };
+    if (Map.prototype.getOrInsertComputed) { var oMG = Map.prototype.getOrInsertComputed; Map.prototype.getOrInsertComputed = function (k, f) { noteMap(this, k); return oMG.call(this, k, f) } }
+  } catch (e) {}
+  var STATE_PROPS = ['loadedName', 'name', 'missingFile', 'disableFontFace', 'attached', 'isInvalidPDFjsFont', 'isType3Font', 'fallbackName', 'systemFontInfo', 'generatedFontName', 'fontExtraProperties', 'vertical'];
+  function describe(n, e) {
+    var d = e && typeof e === 'object' && 'data' in e ? e.data : e;
+    if (d == null || typeof d !== 'object') return null;
+    if (!('loadedName' in d) && !('missingFile' in d) && !('disableFontFace' in d)) return null;
+    var out = [];
+    STATE_PROPS.forEach(function (p) { try { var v = d[p]; if (v !== undefined) out.push(p + '=' + (typeof v === 'object' ? (v === null ? 'null' : 'obj') : String(v).slice(0, 40))) } catch (x) {} });
+    try { out.push('hasData=' + (d.data ? (d.data.byteLength || d.data.length || 'yes') : 'no')) } catch (x) {}
+    return n + ': ' + out.join(' ');
+  }
+  function fontState(n) {
+    try {
+      var notes = [];
+      for (var i = 0; i < fontMaps.length; i++) {
+        var e = fontMaps[i].get(n);
+        if (e === undefined) continue;
+        var r = describe(n, e);
+        if (r) return r;
+        notes.push('map' + i + '(size ' + fontMaps[i].size + ') value ' + (e && typeof e === 'object' ? 'keys[' + Object.keys(e).slice(0, 8).join(',') + ']' : typeof e));
+      }
+      return n + ': no font object found; ' + (notes.join('; ') || (fontMaps.length + ' captured map(s), none has this key'));
+    } catch (e) { return n + ': state error ' + e.message }
+  }
   // ---- FontFaceSet: add / delete / clear
   var FS = window.FontFaceSet && FontFaceSet.prototype;
   if (FS) {
@@ -75,7 +109,7 @@
             if (bad) {
               C.missing++;
               var k = n + bad;
-              if (!warned[k] || Date.now() - warned[k] > 15000) { warned[k] = Date.now(); log('SQUARES-LIKELY', 'text drawn with ' + n + ': ' + bad, stack()); if (!warned.__snap || Date.now() - warned.__snap > 20000) { warned.__snap = Date.now(); try { log('FONTS-SNAPSHOT', 'size=' + document.fonts.size + ' status=' + document.fonts.status + ' :: ' + [].slice.call(document.fonts).filter(function (f) { return isG(fam(f)) }).map(function (f) { return fam(f) + ':' + f.status }).join(' ') || '(no g_ faces in document.fonts)') } catch (e) {} } }
+              if (!warned[k] || Date.now() - warned[k] > 15000) { warned[k] = Date.now(); log('SQUARES-LIKELY', 'text drawn with ' + n + ': ' + bad, stack()); log('FONT-STATE', fontState(n)); var okN = (n.replace(/_f\d+$/, '_f1')); if (okN !== n) log('FONT-STATE(compare)', fontState(okN)); if (!warned.__snap || Date.now() - warned.__snap > 20000) { warned.__snap = Date.now(); try { log('FONTS-SNAPSHOT', 'size=' + document.fonts.size + ' status=' + document.fonts.status + ' :: ' + Array.from(document.fonts).filter(function (f) { return isG(fam(f)) }).map(function (f) { return fam(f) + ':' + f.status }).join(' ') || '(no g_ faces in document.fonts)') } catch (e) {} } }
             }
           }
         }
