@@ -1,6 +1,6 @@
 (function(){
   if (window.__khDiag) return; window.__khDiag = 1;
-  var T0 = performance.now(), LOG = [], MAX = 600, prev = '';
+  var T0 = performance.now(), LOG = [], MAX = 1500, prev = '';
   try { prev = localStorage.getItem('khDiagLog') || '' } catch (e) {}
   var C = { add: 0, del: 0, clearCalls: 0, missing: 0, loadErr: 0, ctxLost: 0, rendered: 0 };
   var live = new Set(), faces = new Map(), removedEver = new Set();
@@ -28,7 +28,7 @@
     var oAdd = FS.add, oDel = FS.delete, oClear = FS.clear;
     FS.add = function (f) {
       var n = fam(f);
-      if (isG(n)) { live.add(n); faces.set(n, f); C.add++; if (live.size === 1 || C.add % 25 === 1) log('FONT-ADD', n + ' (live now ' + live.size + ')') }
+      if (isG(n)) { live.add(n); faces.set(n, f); C.add++; log('FONT-ADD', n + ' status=' + f.status + ' (live now ' + live.size + ')') }
       return oAdd.call(this, f);
     };
     var burst = null;
@@ -68,7 +68,7 @@
             if (bad) {
               C.missing++;
               var k = n + bad;
-              if (!warned[k] || Date.now() - warned[k] > 15000) { warned[k] = Date.now(); log('SQUARES-LIKELY', 'text drawn with ' + n + ': ' + bad, stack()); if (!warned.__snap || Date.now() - warned.__snap > 20000) { warned.__snap = Date.now(); try { log('FONTS-SNAPSHOT', [].slice.call(document.fonts).filter(function (f) { return isG(fam(f)) }).map(function (f) { return fam(f) + ':' + f.status }).join(' ') || '(no g_ faces in document.fonts)') } catch (e) {} } }
+              if (!warned[k] || Date.now() - warned[k] > 15000) { warned[k] = Date.now(); log('SQUARES-LIKELY', 'text drawn with ' + n + ': ' + bad, stack()); if (!warned.__snap || Date.now() - warned.__snap > 20000) { warned.__snap = Date.now(); try { log('FONTS-SNAPSHOT', 'size=' + document.fonts.size + ' status=' + document.fonts.status + ' :: ' + [].slice.call(document.fonts).filter(function (f) { return isG(fam(f)) }).map(function (f) { return fam(f) + ':' + f.status }).join(' ') || '(no g_ faces in document.fonts)') } catch (e) {} } }
             }
           }
         }
@@ -120,21 +120,17 @@
     } catch (e) {}
   }
   function seenOut(m) {
-    try { if (m && (m.action === 'Cleanup' || m.action === 'FontFallback' || m.action === 'Terminate')) log('APP>WORKER', m.action + (m.data && m.data.id ? ' ' + m.data.id : '')) } catch (e) {}
+    try { if (!m) return; if (m.action === 'Cleanup' || m.action === 'FontFallback' || m.action === 'Terminate') log('APP>WORKER', m.action + (m.data && m.data.id ? ' ' + m.data.id : '')); else if (m.action === 'GetOperatorList') log('APP>WORKER', 'GetOperatorList page ' + (m.data && m.data.pageIndex != null ? m.data.pageIndex + 1 : '?') + ' intent ' + (m.data && m.data.intent)) } catch (e) {}
   }
   try {
-    var OW = window.Worker;
-    window.Worker = function (a, b) {
-      var w = new OW(a, b);
+    var OPM = Worker.prototype.postMessage, attached = new WeakSet();
+    Worker.prototype.postMessage = function (m) {
       try {
-        w.addEventListener('message', function (e) { seen(e.data) });
-        var op = w.postMessage;
-        w.postMessage = function (m) { seenOut(m); return op.apply(this, arguments) };
-        log('INFO', 'worker created');
+        if (!attached.has(this)) { attached.add(this); this.addEventListener('message', function (e) { seen(e.data) }); log('INFO', 'worker attached') }
+        seenOut(m);
       } catch (e) {}
-      return w;
+      return OPM.apply(this, arguments);
     };
-    window.Worker.prototype = OW.prototype;
   } catch (e) {}
   // ---- everything PDF.js says (warnings such as "Failed to load font")
   ['log', 'warn', 'error'].forEach(function (k) {
@@ -167,7 +163,7 @@
     badge.textContent = 'DIAG  fonts live ' + live.size + ' | removed ' + C.del + ' | pages ' + C.rendered + (C.missing ? ' | SQUARES-LIKELY x' + C.missing : '') + (C.loadErr ? ' | load errors ' + C.loadErr : '') + (C.ctxLost ? ' | ctx lost ' + C.ctxLost : '') + '   [click = log]';
     try { if (ta && panel.style.display === 'block') { ta.value = text(); } } catch (e) {}
   }
-  function text() { return 'KH-DIAG ' + new Date().toISOString() + ' ua ' + navigator.userAgent.replace(/Mozilla\/5.0 /, '') + '\ncounters ' + JSON.stringify(C) + ' live ' + live.size + ' dpr ' + devicePixelRatio + '\n' + LOG.slice(-350).join('\n') + (prev ? '\n---- previous session (saved) ----\n' + prev.slice(-6000) : '') }
+  function text() { return 'KH-DIAG ' + new Date().toISOString() + ' ua ' + navigator.userAgent.replace(/Mozilla\/5.0 /, '') + '\ncounters ' + JSON.stringify(C) + ' live ' + live.size + ' dpr ' + devicePixelRatio + '\n' + LOG.slice(-700).join('\n') + (prev ? '\n---- previous session (saved) ----\n' + prev.slice(-6000) : '') }
   function copy() { var s = text(); try { navigator.clipboard.writeText(s).catch(function () { fallback(s) }) } catch (e) { fallback(s) } }
   function fallback(s) { try { ta.value = s; ta.select(); document.execCommand('copy') } catch (e) {} }
   function ui() {
