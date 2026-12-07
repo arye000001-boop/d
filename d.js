@@ -32,7 +32,14 @@
       return oAdd.call(this, f);
     };
     var burst = null;
+    var blockedN = 0, blockTimer = null;
     FS.delete = function (f) {
+      var n0 = fam(f);
+      if (window.__khKeepFonts && isG(n0)) {
+        blockedN++;
+        if (!blockTimer) blockTimer = setTimeout(function () { log('FONT-DELETE-BLOCKED', 'x' + blockedN + ' (kept in document.fonts)', 'by experiment switch'); blockedN = 0; blockTimer = null }, 80);
+        return true;
+      }
       var r = oDel.call(this, f), n = fam(f);
       if (isG(n)) {
         live.delete(n); removedEver.add(n); C.del++;
@@ -41,7 +48,7 @@
       }
       return r;
     };
-    FS.clear = function () { C.clearCalls++; log('FONT-CLEAR', 'document.fonts.clear() called, live was ' + live.size, stack()); live.clear(); return oClear.call(this) };
+    FS.clear = function () { if (window.__khKeepFonts) { log('FONT-CLEAR-BLOCKED', 'kept'); return } C.clearCalls++; log('FONT-CLEAR', 'document.fonts.clear() called, live was ' + live.size, stack()); live.clear(); return oClear.call(this) };
   }
   // ---- font load failures
   try {
@@ -160,7 +167,7 @@
     if (!badge) return;
     var bad = C.missing > 0 || C.loadErr > 0 || C.ctxLost > 0;
     badge.style.background = bad ? '#b00020' : 'rgba(20,40,70,.88)';
-    badge.textContent = 'DIAG  fonts live ' + live.size + ' | removed ' + C.del + ' | pages ' + C.rendered + (C.missing ? ' | SQUARES-LIKELY x' + C.missing : '') + (C.loadErr ? ' | load errors ' + C.loadErr : '') + (C.ctxLost ? ' | ctx lost ' + C.ctxLost : '') + '   [click = log]';
+    badge.textContent = (window.__khKeepFonts ? '[KEEP-FONTS ON] ' : '') + 'DIAG  fonts live ' + live.size + ' | removed ' + C.del + ' | pages ' + C.rendered + (C.missing ? ' | SQUARES-LIKELY x' + C.missing : '') + (C.loadErr ? ' | load errors ' + C.loadErr : '') + (C.ctxLost ? ' | ctx lost ' + C.ctxLost : '') + '   [click = log]';
     try { if (ta && panel.style.display === 'block') { ta.value = text(); } } catch (e) {}
   }
   function text() { return 'KH-DIAG ' + new Date().toISOString() + ' ua ' + navigator.userAgent.replace(/Mozilla\/5.0 /, '') + '\ncounters ' + JSON.stringify(C) + ' live ' + live.size + ' dpr ' + devicePixelRatio + '\n' + LOG.slice(-700).join('\n') + (prev ? '\n---- previous session (saved) ----\n' + prev.slice(-6000) : '') }
@@ -175,7 +182,10 @@
     ta = document.createElement('textarea'); ta.readOnly = true; ta.style.cssText = 'width:100%;height:300px;font:11px Consolas,monospace';
     var b = document.createElement('button'); b.textContent = 'Copy log'; b.style.cssText = 'font-size:15px;padding:4px 14px;margin-top:6px'; b.onclick = copy;
     var x = document.createElement('button'); x.textContent = 'Close'; x.style.cssText = 'font-size:15px;padding:4px 14px;margin:6px 0 0 8px'; x.onclick = function () { panel.style.display = 'none' };
-    panel.appendChild(ta); panel.appendChild(b); panel.appendChild(x);
+    var k = document.createElement('button'); k.style.cssText = 'font-size:15px;padding:4px 14px;margin:6px 0 0 8px';
+    function kLabel() { k.textContent = 'Experiment: keep fonts = ' + (window.__khKeepFonts ? 'ON' : 'OFF') }
+    k.onclick = function () { window.__khKeepFonts = !window.__khKeepFonts; kLabel(); log('EXPERIMENT', 'keep fonts ' + (window.__khKeepFonts ? 'ON' : 'OFF')); paint() }; kLabel();
+    panel.appendChild(ta); panel.appendChild(b); panel.appendChild(x); panel.appendChild(k);
     badge.onclick = function () { panel.style.display = panel.style.display === 'block' ? 'none' : 'block'; ta.value = text() };
     document.body.appendChild(badge); document.body.appendChild(panel); paint();
   }
