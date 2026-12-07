@@ -173,6 +173,16 @@
       return OPM.apply(this, arguments);
     };
   } catch (e) {}
+
+  // ---- fake-worker mode (PDF.js running on the main thread): its "messages" go through structuredClone
+  try {
+    var oSC = window.structuredClone;
+    window.structuredClone = function (o) {
+      try { if (o && typeof o === 'object' && (o.action === 'commonobj' || o.action === 'Cleanup' || o.action === 'FontFallback')) { if (o.action === 'commonobj') seen(o); else seenOut(o); fakeSeen = true } } catch (e) {}
+      return oSC.apply(this, arguments);
+    };
+  } catch (e) {}
+  var fakeSeen = false;
   // ---- everything PDF.js says (warnings such as "Failed to load font")
   ['log', 'warn', 'error'].forEach(function (k) {
     var o = console[k]; console[k] = function () {
@@ -226,6 +236,6 @@
   ui();
   addEventListener('keydown', function (e) { if (e.ctrlKey && e.shiftKey && (e.key === 'L' || e.key === 'l')) { copy(); log('INFO', 'log copied (Ctrl+Shift+L)') } }, true);
   setInterval(function () { try { localStorage.setItem('khDiagLog', LOG.slice(-120).join('\n')) } catch (e) {} }, 3000);
-  setInterval(function () { var m = performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) + 'MB heap' : ''; log('TICK', 'live ' + live.size + ' removed ' + C.del + ' missing ' + C.missing + ' ' + m) }, 20000);
+  setInterval(function () { if (!window.__khTransportLogged && (fakeSeen)) { window.__khTransportLogged = 1; log('INFO', 'PDF.js messages seen via structuredClone => worker runs on the MAIN THREAD (fake worker)') } var m = performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) + 'MB heap' : ''; log('TICK', 'live ' + live.size + ' removed ' + C.del + ' missing ' + C.missing + ' ' + m) }, 20000);
   log('INFO', 'diagnostics started');
 })();
