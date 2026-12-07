@@ -68,7 +68,7 @@
             if (bad) {
               C.missing++;
               var k = n + bad;
-              if (!warned[k] || Date.now() - warned[k] > 15000) { warned[k] = Date.now(); log('SQUARES-LIKELY', 'text drawn with ' + n + ': ' + bad, stack()) }
+              if (!warned[k] || Date.now() - warned[k] > 15000) { warned[k] = Date.now(); log('SQUARES-LIKELY', 'text drawn with ' + n + ': ' + bad, stack()); if (!warned.__snap || Date.now() - warned.__snap > 20000) { warned.__snap = Date.now(); try { log('FONTS-SNAPSHOT', [].slice.call(document.fonts).filter(function (f) { return isG(fam(f)) }).map(function (f) { return fam(f) + ':' + f.status }).join(' ') || '(no g_ faces in document.fonts)') } catch (e) {} } }
             }
           }
         }
@@ -84,9 +84,68 @@
       return c;
     };
   } catch (e) {}
+
+  // ---- new FontFace objects + their load result
+  try {
+    var OFF = window.FontFace;
+    window.FontFace = class extends OFF {
+      constructor(f, src, desc) {
+        super(f, src, desc);
+        var n = String(f).replace(/["']/g, '');
+        if (isG(n)) {
+          var len = src && src.byteLength != null ? src.byteLength : (typeof src === 'string' ? 'str' : '?');
+          log('FONTFACE-NEW', n + ' bytes=' + len);
+          var self = this;
+          this.loaded.then(function () { }, function (e) { C.loadErr++; log('FONTFACE-LOAD-FAILED', n + ' ' + (e && e.message || e)) });
+        }
+      }
+    };
+  } catch (e) {}
+  // ---- messages between the app and the PDF.js worker (Cleanup, Font sent/not sent, FontFallback)
+  function bits(buf) {
+    try {
+      var v = new DataView(buf), r = function (i) { var q = (v.getUint8(Math.floor(i / 4)) >> ((i * 2) % 8)) & 3; return q === 0 ? '-' : (q === 2 ? 'Y' : 'n') };
+      return 'disableFontFace=' + r(2) + ' type3=' + r(5) + ' missingFile=' + r(7) + ' invalid=' + r(4);
+    } catch (e) { return '?' }
+  }
+  function seen(m) {
+    try {
+      if (!m || typeof m !== 'object') return;
+      if (m.action === 'commonobj' && m.data && m.data[1] === 'Font') {
+        var x = m.data[2] || {};
+        log('WORKER>FONT', m.data[0] + (x.error ? ' ERROR ' + x.error : ' ' + (x.buffer ? bits(x.buffer) + ' info=' + x.buffer.byteLength + 'B' : 'keys=' + Object.keys(x).join(','))));
+      } else if (m.action === 'commonobj' && m.data && m.data[1] !== 'Font' && m.data[1] !== 'Image' && m.data[1] !== 'Pattern') {
+        log('WORKER>' + m.data[1], String(m.data[0]));
+      }
+    } catch (e) {}
+  }
+  function seenOut(m) {
+    try { if (m && (m.action === 'Cleanup' || m.action === 'FontFallback' || m.action === 'Terminate')) log('APP>WORKER', m.action + (m.data && m.data.id ? ' ' + m.data.id : '')) } catch (e) {}
+  }
+  try {
+    var OW = window.Worker;
+    window.Worker = function (a, b) {
+      var w = new OW(a, b);
+      try {
+        w.addEventListener('message', function (e) { seen(e.data) });
+        var op = w.postMessage;
+        w.postMessage = function (m) { seenOut(m); return op.apply(this, arguments) };
+        log('INFO', 'worker created');
+      } catch (e) {}
+      return w;
+    };
+    window.Worker.prototype = OW.prototype;
+  } catch (e) {}
+  // ---- everything PDF.js says (warnings such as "Failed to load font")
+  ['log', 'warn', 'error'].forEach(function (k) {
+    var o = console[k]; console[k] = function () {
+      try { var t = Array.prototype.slice.call(arguments).map(String).join(' '); if (/Warning:|font|Font|Failed|Error|error/.test(t) && !/DIAG/.test(t)) log('CONSOLE-' + k, t.slice(0, 220)) } catch (e) {}
+      return o.apply(console, arguments);
+    };
+  });
   // ---- context: what the user did / what changed
   var lastScroll = 0;
-  addEventListener('wheel', function (e) { if (e.ctrlKey) log('USER', 'ctrl+wheel zoom ' + (e.deltaY > 0 ? 'out' : 'in')) }, { passive: true, capture: true });
+  var lastWheel = 0; addEventListener('wheel', function (e) { if (e.ctrlKey) { var n = Date.now(); if (n - lastWheel > 700) log('USER', 'ctrl+wheel zoom ' + (e.deltaY > 0 ? 'out' : 'in')); lastWheel = n } }, { passive: true, capture: true });
   addEventListener('scroll', function (e) { var n = Date.now(); if (n - lastScroll > 1500) { lastScroll = n; log('USER', 'scroll') } }, { passive: true, capture: true });
   addEventListener('keydown', function (e) { if (e.ctrlKey || e.altKey || /^(F\d+|PageUp|PageDown|Home|End)$/.test(e.key)) log('KEY', (e.ctrlKey ? 'ctrl+' : '') + (e.altKey ? 'alt+' : '') + e.key) }, true);
   addEventListener('pointerdown', function (e) { var el = e.target && e.target.closest && e.target.closest('button,[role=button],[title],[aria-label]'); if (el) log('CLICK', (el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent || el.tagName).trim().slice(0, 40)) }, true);
@@ -108,7 +167,7 @@
     badge.textContent = 'DIAG  fonts live ' + live.size + ' | removed ' + C.del + ' | pages ' + C.rendered + (C.missing ? ' | SQUARES-LIKELY x' + C.missing : '') + (C.loadErr ? ' | load errors ' + C.loadErr : '') + (C.ctxLost ? ' | ctx lost ' + C.ctxLost : '') + '   [click = log]';
     try { if (ta && panel.style.display === 'block') { ta.value = text(); } } catch (e) {}
   }
-  function text() { return 'KH-DIAG ' + new Date().toISOString() + ' ua ' + navigator.userAgent.replace(/Mozilla\/5.0 /, '') + '\ncounters ' + JSON.stringify(C) + ' live ' + live.size + ' dpr ' + devicePixelRatio + '\n' + LOG.slice(-250).join('\n') + (prev ? '\n---- previous session (saved) ----\n' + prev.slice(-6000) : '') }
+  function text() { return 'KH-DIAG ' + new Date().toISOString() + ' ua ' + navigator.userAgent.replace(/Mozilla\/5.0 /, '') + '\ncounters ' + JSON.stringify(C) + ' live ' + live.size + ' dpr ' + devicePixelRatio + '\n' + LOG.slice(-350).join('\n') + (prev ? '\n---- previous session (saved) ----\n' + prev.slice(-6000) : '') }
   function copy() { var s = text(); try { navigator.clipboard.writeText(s).catch(function () { fallback(s) }) } catch (e) { fallback(s) } }
   function fallback(s) { try { ta.value = s; ta.select(); document.execCommand('copy') } catch (e) {} }
   function ui() {
